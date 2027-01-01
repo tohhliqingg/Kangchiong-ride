@@ -1132,27 +1132,38 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   }
 
   function combo(id) {
-    const input = $(id), list = $(id + '-list'); let options = [], active = -1;
+    const input = $(id), list = $(id + '-list'); let options = [], active = -1, leaving = 0;
     const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); };
     const mark = i => { active = i; [...list.children].forEach((li, n) => li.setAttribute('aria-selected', n === i)); if (i >= 0) { input.setAttribute('aria-activedescendant', list.children[i].id); list.children[i].scrollIntoView({ block: 'nearest' }); } };
-    const pick = p => { close(); input.blur(); choose(id, p); };
+    const pick = p => { clearTimeout(leaving); input.value = ''; close(); input.blur(); clearTimeout(leaving); choose(id, p); };
+    const room = () => { const v = window.visualViewport, top = input.getBoundingClientRect().bottom + 14; list.style.maxHeight = `${Math.max(150, Math.min(380, (v ? v.offsetTop + v.height : innerHeight) - top))}px`; }; // stay above the keyboard
+    /* A phone keyboard can be closed with its own tick, and an iPhone leaves the box before a tap on a result arrives.
+     * So wait a moment for that tap, then keep what was typed if it clearly names one place. */
+    const leave = () => {
+      const typed = plain(input.value), code = /^\d+$/.test(typed), best = typed && data && find(input.value), sure = best && (code ? best.length === 1 : typed.length > 2 && (best.length === 1 || (best[0]?.stationName && plain(best[0].name).startsWith(typed)))); // stops can share a name, so those are never guessed
+      if (sure) return pick(best[0]);
+      const words = input.value.trim(); close(); input.value = ''; fill();
+      if (words) toast(best.length ? `Choose a result for "${words}" from the list.` : `Nothing found for "${words}". Try a station, a road or a bus stop code.`);
+    };
     const open = () => {
       options = input.value.trim() ? find(input.value) : store.recent.slice(0, 6);
       list.classList.toggle('fresh', list.hidden); // results slide in once, not on every letter
       list.replaceChildren(...options.map((p, i) => el('li', { role: 'option', style: `--d:${i}`, id: `${id}-${i}`, 'aria-selected': 'false', onpointerdown: e => e.preventDefault(), onclick: () => pick(p) }, p.name, el('small', {}, p.sub))));
       if (!options.length && input.value.trim().length > 2) list.append(el('li', {}, 'Nothing found', el('small', {}, /^\d{6}$/.test(input.value.trim()) ? 'Only HDB postal codes are listed. Try the nearest bus stop or station.' : 'Try a station, a road, or the 5-digit code on the bus stop.')));
-      list.hidden = !list.children.length; input.setAttribute('aria-expanded', String(!list.hidden)); active = -1;
+      list.hidden = !list.children.length; room(); input.setAttribute('aria-expanded', String(!list.hidden)); active = -1;
     };
-    input.addEventListener('focus', () => { input.value = ''; if (data) open(); }); // leaving the box puts the old name back
+    window.visualViewport?.addEventListener('resize', () => { if (!list.hidden) room(); });
+    input.addEventListener('focus', () => { clearTimeout(leaving); input.value = ''; if (data) open(); }); // leaving the box puts the old name back
     input.addEventListener('input', () => data && open());
-    input.addEventListener('blur', () => { close(); fill(); });
+    input.addEventListener('blur', () => { clearTimeout(leaving); leaving = setTimeout(leave, 250); });
     input.addEventListener('keydown', e => {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (options.length) mark((active + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length); }
       else if (e.key === 'Enter') { e.preventDefault(); const p = options[Math.max(0, active)]; if (p && !list.hidden) pick(p); }
-      else if (e.key === 'Escape') input.blur();
+      else if (e.key === 'Escape') { input.value = ''; close(); input.blur(); }
     });
   }
-  const fill = () => { $('from').value = store.from?.name || ''; $('to').value = store.to?.name || ''; $('search').classList.toggle('gps', store.from?.name === 'My location'); };
+  const fill = () => { for (const id of ['from', 'to']) if (document.activeElement !== $(id)) $(id).value = store[id]?.name || ''; // never over what is being typed
+    $('search').classList.toggle('gps', store.from?.name === 'My location'); };
   let saveAs = null; // set while choosing Home, School or Work
   function choose(which, place) {
     if (saveAs && which === 'to') { store.places[saveAs] = place; saveAs = null; $('to').placeholder = 'Where to?'; }
@@ -1180,9 +1191,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       choose('from', { name: 'My location', sub: `Within about ${Math.round(accuracy)} m`, lat, lon });
     }, () => toast('Location is off for this page. Choose a station or bus stop instead.'), { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
   }
-  function toast(text) {
+  function toast(text, act = 'Close', go) {
     document.querySelector('.toast')?.remove();
-    const box = el('div', { class: 'toast', role: 'alert' }, icon('alert'), el('span', {}, text), button('Close', () => box.remove())); document.body.append(box); setTimeout(() => box.remove(), 9000);
+    const box = el('div', { class: 'toast', role: 'alert' }, icon('alert'), el('span', {}, text), button(act, () => { box.remove(); go?.(); })); document.body.append(box); setTimeout(() => box.remove(), 9000);
   }
 
   /* ---------- Moving between screens ---------- */
@@ -1645,7 +1656,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   }
   $('logo').append(mark(), 'Kanchiong Ride'); $('swap').append(icon('swap'));
   combo('from'); combo('to');
-  $('to').addEventListener('blur', () => setTimeout(() => { if (saveAs && document.activeElement !== $('to')) { saveAs = null; $('to').placeholder = 'Where to?'; } }, 300));
+  $('to').addEventListener('blur', () => setTimeout(() => { if (saveAs && document.activeElement !== $('to')) { saveAs = null; $('to').placeholder = 'Where to?'; } }, 600));
   $('find').addEventListener('input', renderTimes);
   $('search').addEventListener('submit', e => e.preventDefault());
   $('swap').addEventListener('click', () => { [store.from, store.to] = [store.to, store.from]; store.example = false; ui.before = null; save(); fill(); if (data) { saved(); compute(); } });
@@ -1653,7 +1664,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   renderWelcome(); show(store.seen || store.to || store.trip ? 'home' : 'welcome');
   new IntersectionObserver(([e]) => document.body.classList.toggle('scrolled', !e.isIntersecting)).observe($('edge')); // the header turns to glass once content is under it
   // At its own web address the app keeps a copy of itself, so it opens without signal.
-  if (window.self === window.top && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (window.self === window.top && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').then(reg => reg.addEventListener('updatefound', () => {
+    const next = reg.installing, old = navigator.serviceWorker.controller; next?.addEventListener('statechange', () => { if (next.state === 'activated' && old) toast('A new version is ready.', 'Update', () => location.reload()); });
+  })).catch(() => {});
   tick(); setInterval(tick, 1000);
   start();
 }
